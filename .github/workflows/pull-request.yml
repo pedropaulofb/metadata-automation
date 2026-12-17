@@ -39,4 +39,21 @@ jobs:
         run: python -m build
 
       - name: Run test suite
-        run: pytest -q tests
+        run: pytest -q tests --ignore=tests/test_linkml_pipeline.py
+
+  linkml-ssot:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+      - name: Set up qualified Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Install isolated LinkML toolchain
+        run: |
+          python -m venv "$RUNNER_TEMP/linkml-env"
+          "$RUNNER_TEMP/linkml-env/bin/python" -m pip install -r requirements-linkml.txt
+          "$RUNNER_TEMP/linkml-env/bin/python" -m pip install --no-deps .
+      - name: Run standalone LinkML suite
+        run: '"$RUNNER_TEMP/linkml-env/bin/python" -m pytest -q tests/test_linkml_pipeline.py'

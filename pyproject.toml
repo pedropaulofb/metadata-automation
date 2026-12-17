@@ -32,6 +32,9 @@ build-backend = "setuptools.build_meta"
 [tool.setuptools.packages.find]
 include = ["metadata_automation*"]
 
+[tool.setuptools.package-data]
+"metadata_automation.linkml" = ["schemas/*.json"]
+
 [tool.ruff]
 line-length = 120
 # Generated SeMPyRO classes are committed as produced by the pipeline.

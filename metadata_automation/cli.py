@@ -11,31 +11,41 @@ import traceback
 from pathlib import Path
 
 import click
-import pandas as pd
+from importlib import import_module
+from importlib.metadata import PackageNotFoundError, version
 
-from metadata_automation.excel_prep.columns import VOCAB_COLUMN
-from metadata_automation.excel_prep.fdp import derive_fdp_workbook
-from metadata_automation.excel_prep.preparer import prepare_workbook
-from metadata_automation.fdp.properties import INDEPENDENT_COLUMN, generate_properties
-from metadata_automation.fdp.shapes import FDP_DIR, PIECES_DIR, fdp_schema_classes, merge_fdp_shapes, missing_pieces
-from metadata_automation.linkml.creator import LinkMLCreator
-from metadata_automation.sempyro.cleanup import remove_unwanted_classes
-from metadata_automation.sempyro.inheritance_inspector import format_report, inspect_file
-from metadata_automation.sempyro.utils import generate_from_linkml, load_yaml
-from metadata_automation.shaclplay.converter import SHACLPlayConverter
-from metadata_automation.shaclplay.utils import (
-    VOCAB_HYPERLINK_COLUMN,
-    read_column_hyperlinks,
-    write_shaclplay_excel,
-)
+
+class _LazyPandas:
+    """Preserve the patchable pd alias without importing pandas for LinkML."""
+
+    def __getattr__(self, name):
+        return getattr(import_module("pandas"), name)
+
+
+pd = _LazyPandas()
+
+
+def _legacy_callable(module: str, name: str):
+    """Resolve legacy-only callables on demand (including existing CLI patch points)."""
+    def invoke(*args, **kwargs):
+        return getattr(import_module(module), name)(*args, **kwargs)
+
+    return invoke
+
+
+SHACLPlayConverter = _legacy_callable("metadata_automation.shaclplay.converter", "SHACLPlayConverter")
+LinkMLCreator = _legacy_callable("metadata_automation.linkml.creator", "LinkMLCreator")
+generate_from_linkml = _legacy_callable("metadata_automation.sempyro.utils", "generate_from_linkml")
+load_yaml = _legacy_callable("metadata_automation.sempyro.utils", "load_yaml")
+remove_unwanted_classes = _legacy_callable("metadata_automation.sempyro.cleanup", "remove_unwanted_classes")
 
 
 @click.group()
 def main() -> None:
     """Metadata automation pipeline CLI.
 
-    Generate metadata artifacts (SHACL shapes, SHACLPlay Excel, Pydantic
-    classes) from a single source Excel file.
+    Generate LinkML SSOT artifacts or legacy Excel-based SHACL shapes,
+    SHACLPlay Excel, and Pydantic classes.
     """
     pass
 
@@ -80,6 +90,11 @@ def shaclplay(
     - One sheet per class with property definitions
     """
     try:
+        from metadata_automation.excel_prep.columns import VOCAB_COLUMN
+        from metadata_automation.shaclplay.utils import (
+            VOCAB_HYPERLINK_COLUMN, read_column_hyperlinks, write_shaclplay_excel,
+        )
+
         excel_path = Path(input_excel)
         template_p = Path(__file__).parent.parent.resolve() / "inputs/shacls/shaclplay-template.xlsx"
         output_dir = Path(output_path)
@@ -298,6 +313,9 @@ def shacl_from_shaclplay(
                            when the classes have different namespaces
     """
     try:
+        from metadata_automation.fdp.properties import INDEPENDENT_COLUMN
+        from metadata_automation.fdp.shapes import FDP_DIR, PIECES_DIR, fdp_schema_classes, merge_fdp_shapes, missing_pieces
+
         shaclplay_dir = Path(input_path)
         output_dir = Path(output_path)
         jar_path = Path(__file__).parent.parent.resolve() / "inputs/shacls/xls2rdf-app-3.2.1-onejar.jar"
@@ -740,6 +758,8 @@ def prepare_excel(
     input_path = Path(input_excel)
     output_path = Path(output_excel) if output_excel else None
     try:
+        from metadata_automation.excel_prep.preparer import prepare_workbook
+
         report = prepare_workbook(input_path, output_path, namespace, overwrite=overwrite)
     except Exception as e:
         click.echo(f"Error: {e}", err=True)
@@ -783,6 +803,8 @@ def derive_fdp_excel(input_excel: str, output_excel: str, namespace: str | None,
     changes nothing for an already prepared Excel. The input is never modified.
     """
     try:
+        from metadata_automation.excel_prep.fdp import derive_fdp_workbook
+
         report = derive_fdp_workbook(Path(input_excel), Path(output_excel), namespace, overwrite=overwrite)
     except Exception as e:
         click.echo(f"Error: {e}", err=True)
@@ -832,6 +854,8 @@ def fdp_properties(
     Other settings are copied from the base Properties.yaml.
     """
     try:
+        from metadata_automation.fdp.properties import generate_properties
+
         properties = generate_properties(
             Path(input_excel), Path(base_properties), Path(output_path), namespace, schema_version
         )
@@ -876,6 +900,8 @@ def inspect_inheritance(
     - A verdict: [IDENTICAL – can be removed] or [DIFFERS – review before removing]
     """
     try:
+        from metadata_automation.sempyro.inheritance_inspector import format_report, inspect_file
+
         input_path = Path(input_dir)
         py_files = sorted(f for f in input_path.glob("*.py") if f.name != "__init__.py")
 
@@ -910,6 +936,108 @@ def inspect_inheritance(
         click.echo(f"Error: {e}", err=True)
         traceback.print_exc()
         exit(1)
+
+
+
+# LinkML SSOT commands load the qualified pipeline only when invoked. Keep the
+# legacy command registrations and options independent of the SSOT toolchain.
+@main.group(name="linkml")
+def linkml_group() -> None:
+    """Compose, generate, package and synchronize LinkML SSOT artifacts."""
+
+
+def _require_linkml_environment() -> None:
+    """Avoid accidentally running the SSOT with the incompatible legacy toolchain."""
+    try:
+        qualified = version("linkml") == version("linkml-runtime") == "1.12.1"
+        version("pyshacl")
+    except PackageNotFoundError:
+        qualified = False
+    if not qualified:
+        raise click.ClickException(
+            "LinkML SSOT requires the separate qualified environment. "
+            "Install requirements-linkml.txt and then pip install --no-deps ."
+        )
+
+
+def _linkml_paths(function):
+    """Common root and optional bundled-contract override."""
+    function = click.option("--schema-dir", type=click.Path(path_type=Path),
+                            help="JSON Schema directory (default: bundled contracts).")(function)
+    return click.option("--root", type=click.Path(exists=True, file_okay=False, path_type=Path),
+                        required=True, help="Health-RI metadata repository root.")(function)
+
+
+def _linkml_output(function):
+    return click.option("--output-dir", type=click.Path(file_okay=False, path_type=Path),
+                        required=True, help="Destination directory.")(function)
+
+
+@linkml_group.command(name="compose")
+@_linkml_paths
+@_linkml_output
+def linkml_compose(root: Path, schema_dir: Path | None, output_dir: Path) -> None:
+    """Validate the profile and compose Reference and derived FDP LinkML schemas."""
+    _require_linkml_environment()
+    try:
+        from metadata_automation.linkml.compose_profile import compose
+
+        compose(root, Path("profiles/fdp.yaml"), Path("vocabularies/vocabularies.yaml"),
+                schema_dir, output_dir)
+    except (ValueError, OSError) as exc:
+        raise click.ClickException(str(exc)) from exc
+
+
+@linkml_group.command(name="generate")
+@_linkml_paths
+@_linkml_output
+@click.option("--derived", type=click.Path(exists=True, dir_okay=False, path_type=Path), required=True,
+              help="Composed derived FDP LinkML schema.")
+def linkml_generate(root: Path, schema_dir: Path | None, output_dir: Path, derived: Path) -> None:
+    """Generate the named SHACL pieces from a validated derived schema."""
+    _require_linkml_environment()
+    try:
+        from metadata_automation.linkml.generate_shacl import generate
+
+        generate(derived, root, Path("profiles/fdp.yaml"), Path("vocabularies/vocabularies.yaml"),
+                 schema_dir, output_dir)
+    except (ValueError, OSError) as exc:
+        raise click.ClickException(str(exc)) from exc
+
+
+@linkml_group.command(name="package")
+@_linkml_paths
+@_linkml_output
+def linkml_package(root: Path, schema_dir: Path | None, output_dir: Path) -> None:
+    """Build the complete full-scope distribution in an empty directory."""
+    _require_linkml_environment()
+    try:
+        from metadata_automation.linkml.package_artifacts import package
+
+        package(root, output_dir, schema_dir)
+    except (ValueError, OSError) as exc:
+        raise click.ClickException(str(exc)) from exc
+
+
+@linkml_group.command(name="sync")
+@_linkml_paths
+@click.option("--write", is_flag=True, help="Write all derived artifacts.")
+@click.option("--check", is_flag=True, help="Check all derived artifacts without editing them.")
+@click.option("--strict-manifest-bytes", is_flag=True, help="Compare manifest bytes, not just structure.")
+def linkml_sync(root: Path, schema_dir: Path | None, write: bool, check: bool,
+                strict_manifest_bytes: bool) -> None:
+    """Synchronize or check the committed Core and distribution artifacts."""
+    if write == check:
+        raise click.UsageError("Give exactly one of --write and --check.")
+    if write and strict_manifest_bytes:
+        raise click.UsageError("--strict-manifest-bytes requires --check.")
+    _require_linkml_environment()
+    try:
+        from metadata_automation.linkml.sync_artifacts import sync
+
+        sync(root, write=write, strict_manifest_bytes=strict_manifest_bytes, schema_dir=schema_dir)
+    except (ValueError, OSError) as exc:
+        raise click.ClickException(str(exc)) from exc
 
 
 if __name__ == "__main__":

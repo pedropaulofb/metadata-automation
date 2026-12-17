@@ -12,7 +12,104 @@ This repository contains a pipeline for generating metadata-related artifacts, s
 └── README.md
 ```
 
-## Installation
+## LinkML SSOT workflow (recommended for Health-RI v2.1.0 and later)
+
+The LinkML pipeline consumes the reviewed modular schema, FDP profile, vocabulary
+policy and versioned TSVs in the metadata repository. It composes the Reference
+and FDP schemas, generates named SHACL shapes, packages the complete Core
+distribution and verifies committed artifacts. The Excel workflow below remains
+available for v2.0.2 and other pre-cutover models.
+
+### Install the qualified SSOT environment
+
+Use a **separate Python 3.12 virtual environment**:
+
+```bash
+cd /path/to/metadata-automation
+python3.12 -m venv /path/to/linkml-ssot-env
+source /path/to/linkml-ssot-env/bin/activate
+pip install -r requirements-linkml.txt
+pip install --no-deps .
+metadata-automation linkml --help
+```
+
+The qualified stack pins LinkML and LinkML Runtime to 1.12.1, RDFLib to 7.6.0,
+pySHACL to 0.40.2, PyYAML to 6.0.5, jsonschema to 4.26.0 and pytest to 9.2.0.
+The default legacy project dependencies remain unchanged: SeMPyRO 2.2.0 requires
+`pydantic~=2.10.6`, whereas LinkML 1.12.1 and its runtime require
+`pydantic>=2.13.5,<3`. These constraints cannot be satisfied in one environment.
+The legacy installation also retains LinkML 1.10.0. Until SeMPyRO upgrades its
+Pydantic requirement, use the separate SSOT environment and **do not** install
+the default dependencies into it. The `--no-deps` command is intentional:
+the installed project's legacy dependency metadata is not the SSOT dependency
+contract; `requirements-linkml.txt` is. Legacy commands require the default
+environment; SSOT commands require the qualified one.
+
+### Compose, generate, package and synchronize
+
+From any working directory, set the metadata checkout and a fresh scratch build
+location (the package output directory must be absent or empty):
+
+```bash
+MODEL=/path/to/health-ri-metadata
+BUILD=$(mktemp -d)
+
+metadata-automation linkml compose --root "$MODEL" --output-dir "$BUILD/exports"
+metadata-automation linkml generate --root "$MODEL" --derived "$BUILD/exports/derived-fdp.yaml" --output-dir "$BUILD/pieces"
+metadata-automation linkml package --root "$MODEL" --output-dir "$BUILD/package"
+
+# Only write in your authorized editable metadata checkout:
+metadata-automation linkml sync --root "$MODEL" --write
+metadata-automation linkml sync --root "$MODEL" --check
+```
+
+The two JSON Schema contracts are bundled in the installed package. Each
+subcommand also accepts `--schema-dir` to select explicit contracts (relative
+paths are resolved against `--root`). Packaging writes 31 files, including
+the Core pieces, FDP bundles, validation graph, Properties.yaml, two distribution
+schemas and release manifest. Synchronization checks the 30 derived artifacts
+byte-for-byte and compares manifest provenance/artifact fields structurally;
+add `--strict-manifest-bytes` to `sync --check` when all qualified toolchain
+versions match the committed manifest exactly.
+
+### GitHub Action (LinkML mode)
+
+```yaml
+- uses: pedropaulofb/metadata-automation@linkml/phase-5b-automation
+  with:
+    mode: linkml
+    linkml-command: check
+    metadata-root: .
+```
+
+Pin a reviewed commit or release for reproducible production usage.
+`linkml-command: check` validates/lints the source and published schemas and
+checks synchronization without writing. `write` regenerates and then validates
+the published artifacts. `package` builds into the supplied `output-dir` and
+validates the generated exports; relative output paths are relative to
+`metadata-root`. Set `strict-manifest-bytes: 'true'` for strict check mode.
+Omitting `mode` retains the existing Excel-mode action.
+
+### Test the LinkML pipeline
+
+In the dedicated environment, from the automation checkout:
+
+```bash
+pytest -v tests/test_linkml_pipeline.py
+HEALTH_RI_METADATA_ROOT=/path/to/read-only/health-ri-metadata pytest -v tests/test_linkml_pipeline.py
+```
+
+Standalone tests need no sibling repository; the external reference test is
+skipped when `HEALTH_RI_METADATA_ROOT` is unset. Run the legacy suite separately
+using the default installation described below.
+
+## Legacy Excel workflow (backward compatibility)
+
+The following installation and usage instructions apply to the existing Excel
+pipeline. Its dependencies, CLI commands and default GitHub Action behavior
+are preserved.
+
+### Installation
 
 Dependencies are managed via `pyproject.toml` (and `uv.lock` when using uv).
 
@@ -66,7 +163,7 @@ source .venv/bin/activate
 metadata-automation --help
 ```
 
-## Usage
+### Usage
 
 View all available commands:
 
@@ -458,9 +555,9 @@ The `Release` workflow checks that the tag equals the package version and create
 
 The repository includes comprehensive integration and unit tests for all CLI commands and utility modules. Tests use pre-generated input files in `tests/test_input/` and compare outputs against expected results in `tests/test_expected/` to ensure regression testing.
 
-Run all tests:
+Run the legacy tests (in the default legacy environment):
 ```bash
-uv run pytest tests/
+uv run pytest tests/ --ignore=tests/test_linkml_pipeline.py
 ```
 
 Run specific test files:

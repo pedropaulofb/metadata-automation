@@ -1,11 +1,32 @@
-name: Generate SHACLs from Excel
+name: Generate Health-RI metadata artifacts
 description: >-
-  Generates the SHACL Turtle files for the Health-RI metadata model from its source Excel file.
+  Supports LinkML SSOT validation, synchronization and packaging, or the legacy Excel pipeline.
+  In Excel mode, generates SHACL Turtle files from the source Excel file.
   The per-class files are written flat to the output path as `{namespace}-{class}.ttl`; the FDP and
   validation SHACLs are written to their own paths when these are given. Existing generated files in
   those paths are replaced; nothing is committed.
 
 inputs:
+  mode:
+    description: Pipeline mode (excel or linkml). Excel is the backward-compatible default.
+    required: false
+    default: "excel"
+  linkml-command:
+    description: LinkML operation (check, write or package).
+    required: false
+    default: "check"
+  metadata-root:
+    description: Health-RI metadata repository root, relative to the workspace or absolute.
+    required: false
+    default: "."
+  output-dir:
+    description: Empty or absent package output directory, relative to metadata-root or absolute.
+    required: false
+    default: ""
+  strict-manifest-bytes:
+    description: Require byte-identical release manifest in LinkML check mode (true or false).
+    required: false
+    default: "false"
   excel-path:
     description: Path to the source metadata Excel file, relative to the workspace.
     required: true
@@ -43,16 +64,29 @@ inputs:
 runs:
   using: composite
   steps:
+    - name: Validate pipeline mode
+      shell: bash
+      env:
+        MODE: ${{ inputs.mode }}
+      run: |
+        case "$MODE" in
+          excel|linkml) ;;
+          *) echo "::error::mode must be excel or linkml"; exit 1 ;;
+        esac
+
     - name: Set up Java
+      if: inputs.mode == 'excel'
       uses: actions/setup-java@v5
       with:
         distribution: temurin
         java-version: "17"
 
     - name: Set up uv
+      if: inputs.mode == 'excel'
       uses: astral-sh/setup-uv@v6
 
     - name: Generate SHACLs
+      if: inputs.mode == 'excel'
       shell: bash
       env:
         ACTION_PATH: ${{ github.action_path }}
@@ -103,3 +137,76 @@ runs:
         }
         copy_all "$tmp/shacl/FairDataPointShape" "$FDP_OUTPUT_PATH" "FDP"
         copy_all "$tmp/shacl/ValidationShape" "$VALIDATION_OUTPUT_PATH" "validation" "$VALIDATION_FILE_NAME"
+
+
+    - name: Set up LinkML Python
+      if: inputs.mode == 'linkml'
+      uses: actions/setup-python@v6
+      with:
+        python-version: "3.12"
+
+    - name: Run LinkML SSOT
+      if: inputs.mode == 'linkml'
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        LINKML_COMMAND: ${{ inputs.linkml-command }}
+        METADATA_ROOT: ${{ inputs.metadata-root }}
+        PACKAGE_OUTPUT: ${{ inputs.output-dir }}
+        STRICT_MANIFEST: ${{ inputs.strict-manifest-bytes }}
+      run: |
+        set -euo pipefail
+        case "$LINKML_COMMAND" in
+          check|write|package) ;;
+          *) echo "::error::linkml-command must be check, write or package"; exit 1 ;;
+        esac
+        case "$STRICT_MANIFEST" in
+          true|false) ;;
+          *) echo "::error::strict-manifest-bytes must be true or false"; exit 1 ;;
+        esac
+        if [ "$STRICT_MANIFEST" = true ] && [ "$LINKML_COMMAND" != check ]; then
+          echo "::error::strict-manifest-bytes is only supported with check"; exit 1
+        fi
+        root="$(cd -- "$METADATA_ROOT" && pwd -P)"
+        if [ "$LINKML_COMMAND" = package ]; then
+          if [ -z "$PACKAGE_OUTPUT" ]; then
+            echo "::error::output-dir is required for package"; exit 1
+          fi
+          case "$PACKAGE_OUTPUT" in
+            /*) output="$PACKAGE_OUTPUT" ;;
+            *) output="$root/$PACKAGE_OUTPUT" ;;
+          esac
+        fi
+
+        tmp="$(mktemp -d)"
+        trap 'rm -rf -- "$tmp"' EXIT
+        python -m venv "$tmp/venv"
+        "$tmp/venv/bin/python" -m pip install -r "$ACTION_PATH/requirements-linkml.txt"
+        "$tmp/venv/bin/python" -m pip install --no-deps "$ACTION_PATH"
+        cli="$tmp/venv/bin/metadata-automation"
+        linkml_cli="$tmp/venv/bin/linkml"
+
+        validate_and_lint() {
+          local exports="$1" schema
+          for schema in "$root/schema/health-ri-core.yaml" "$exports/consolidated-reference.yaml" "$exports/derived-fdp.yaml"; do
+            "$linkml_cli" validate "$schema"
+            "$linkml_cli" lint --config "$root/.linkmllint.yaml" --format json "$schema"
+          done
+        }
+
+        case "$LINKML_COMMAND" in
+          check)
+            validate_and_lint "$root/dist/linkml"
+            args=()
+            if [ "$STRICT_MANIFEST" = true ]; then args+=(--strict-manifest-bytes); fi
+            "$cli" linkml sync --root "$root" --check "${args[@]}"
+            ;;
+          write)
+            "$cli" linkml sync --root "$root" --write
+            validate_and_lint "$root/dist/linkml"
+            ;;
+          package)
+            "$cli" linkml package --root "$root" --output-dir "$output"
+            validate_and_lint "$output/linkml"
+            ;;
+        esac

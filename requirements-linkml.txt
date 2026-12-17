@@ -1,0 +1,11 @@
+# Separate Python 3.12 SSOT environment; install the project with --no-deps.
+linkml==1.12.1
+linkml-runtime==1.12.1
+rdflib==7.6.0
+pyshacl==0.40.2
+PyYAML==6.0.5
+jsonschema==4.26.0
+pytest==9.2.0
+# CLI and pytest coverage configuration (no Excel or SeMPyRO dependencies).
+click==8.5.1
+pytest-cov==7.0.0
