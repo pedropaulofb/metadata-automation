@@ -1,16 +1,19 @@
 # Generate metadata artifacts from a single source of truth
 
-This repository contains a pipeline for generating metadata-related artifacts, such as SHACLs and [SeMPyRO](https://github.com/Health-RI/SeMPyRO) Pydantic classes.
+This repository supports two metadata artifact generation workflows: the canonical LinkML SSOT pipeline for migrated Health-RI models, and the backward-compatible Excel pipeline for SHACL and [SeMPyRO](https://github.com/Health-RI/SeMPyRO) Pydantic class generation.
 
 ## Repository Structure
 
-```
-.
-├── metadata_automation/            # Code for this repository; a folder per artifact type.
-├── inputs/                         # Additional inputs 
-├── outputs/                        # Resulting artifacts; a folder per artifact type.
-└── README.md
-```
+| Location | Role |
+|---|---|
+| [metadata_automation/](metadata_automation/) | CLI and both supported generation pipelines |
+| [metadata_automation/linkml/](metadata_automation/linkml/) | LinkML SSOT pipeline, bundled configuration contracts, and the legacy Excel-to-LinkML creator |
+| [inputs/](inputs/) | Legacy Excel examples, templates, conversion tools and configuration |
+| [outputs/](outputs/) | Committed examples from the legacy workflow; not the canonical Core distribution |
+| [tests/](tests/) | Legacy and dedicated LinkML regression suites |
+| [.github/workflows/](.github/workflows/) | Test matrix, legacy action smoke test and release workflow |
+
+The authoritative Reference schema, FDP profile, vocabulary policy, value lists and generated Core distribution live in the metadata repository, not in this automation repository. For the migrated v2.1.0 model, see the [LinkML cutover branch](https://github.com/pedropaulofb/health-ri-metadata/tree/linkml/phase-5-cutover) pending upstream review. The one-time migration evidence is retained in [Git history](https://github.com/pedropaulofb/metadata-automation/tree/42653dd1da9e421e85a8f767a0fe9857695c5477).
 
 ## LinkML SSOT workflow (recommended for Health-RI v2.1.0 and later)
 
@@ -18,7 +21,8 @@ The LinkML pipeline consumes the reviewed modular schema, FDP profile, vocabular
 policy and versioned TSVs in the metadata repository. It composes the Reference
 and FDP schemas, generates named SHACL shapes, packages the complete Core
 distribution and verifies committed artifacts. The Excel workflow below remains
-available for v2.0.2 and other pre-cutover models.
+available for v2.0.2 and other pre-cutover models. Its CLI, default action mode,
+dependencies, templates and tests remain supported.
 
 ### Install the qualified SSOT environment
 
@@ -154,8 +158,8 @@ pip install -e .
 ```
 
 The inheritance inspector resolves external SeMPyRO parent classes from the
-installed `sempyro` package. Installing the project from `pyproject.toml` or
-`requirements.txt` will install the pinned `sempyro` dependency automatically.
+installed `sempyro` package. Installing the project with its default dependencies
+from `pyproject.toml` will install the pinned `sempyro` dependency automatically.
 
 After installation, the CLI is available in the activated virtual environment:
 ```bash
@@ -171,7 +175,7 @@ View all available commands:
 metadata-automation --help
 ```
 
-The core source of information is the input Excel file. An example for the Health-RI v2 metadata model is given in `./inputs`.
+For the legacy workflow, the input Excel file supplies the model information. An example for the Health-RI v2 metadata model is given in [inputs/](inputs/).
 This is based on **v2.0.2** of the Health-RI metadata model.
 This is a duplicate of the Excel file from the [Health-RI metadata Github repository](https://github.com/Health-RI/health-ri-metadata/blob/v2.0.0/Documents/Metadata_CoreGenericHealth_v2.xlsx) 
 with additional columns.
@@ -317,7 +321,7 @@ In the Excel file, besides the general columns, information is needed in the fol
   - `SHACL_pattern`: Regular expressions pattern that the property value should adhere to.
   - `SHACL_default_value`: Default value for the property.
 
-To allow for a drop-in replacement of the current Health-RI SHACLs, properties for hri:Dataset are based on the 'Property label',
+To preserve the legacy Health-RI SHACL naming convention, properties for hri:Dataset are based on the 'Property label',
 for all other classes they are based on 'Property URI'.
 
 **Controlled Vocabulary Mappings:**\
@@ -335,10 +339,11 @@ For the generation of SHACLPlay Excel files, an empty template file is needed. I
 
 SHACLPlay Excel files are generated in the specified output directory.
 
-### `shacl_from_shaclplay`: Converting SHACLPlay Excel to SHACL Turtle files
+### `shacl-from-shaclplay`: Converting SHACLPlay Excel to SHACL Turtle files
 
 ```bash
-metadata-automation shacl-from-shaclplay -i ./outputs/shaclplay/default -o ./outputs/shacl_shapes -e ./inputs/Health-RI_v2.1.0.xlsx
+metadata-automation shaclplay -i ./inputs/HealthRI_v2.0.2.xlsx -o ./outputs/shaclplay/default
+metadata-automation shacl-from-shaclplay -i ./outputs/shaclplay/default -o ./outputs/shacl_shapes -e ./inputs/HealthRI_v2.0.2.xlsx
 ```
 
 #### Command Options
@@ -380,7 +385,7 @@ The command writes the same output as FairDataPointSchemaTool's `template` comma
 ### `fdp-properties`: Generating a FairDataPointSchemaTool Properties.yaml
 
 ```bash
-metadata-automation fdp-properties -i ./inputs/Health-RI_v2.1.0.xlsx --schema-version 2.1.0
+metadata-automation fdp-properties -i /path/to/legacy-fdp-model.xlsx --schema-version 2.1.0
 ```
 
 #### Command Options
@@ -517,10 +522,10 @@ Overlapping properties: 12 of 47 direct fields are also defined in an ancestor c
 
 When using `--output-file`, the same report is also written to the specified file.
 
-## GitHub Action
+## GitHub Action (legacy Excel mode)
 
-The repository doubles as a composite GitHub Action that generates the SHACL Turtle files from the source Excel file
-(`shaclplay` followed by `shacl-from-shaclplay`). It does not commit anything; callers decide whether to compare or commit the result.
+The composite GitHub Action defaults to Excel mode for backward compatibility. In this mode it generates the SHACL Turtle files from the source Excel file
+(`shaclplay` followed by `shacl-from-shaclplay`). It does not commit anything; callers decide whether to compare or commit the result. The example below applies to a legacy consumer checkout containing the named workbook. For the canonical model, use [LinkML mode](#github-action-linkml-mode) instead.
 
 ```yaml
 - uses: Health-RI/metadata-automation@v1.1.0
@@ -553,7 +558,7 @@ The `Release` workflow checks that the tag equals the package version and create
 
 ## Testing
 
-The repository includes comprehensive integration and unit tests for all CLI commands and utility modules. Tests use pre-generated input files in `tests/test_input/` and compare outputs against expected results in `tests/test_expected/` to ensure regression testing.
+The repository includes legacy and LinkML integration and unit tests. Legacy tests use pre-generated [test inputs](tests/test_input/) and [expected results](tests/test_expected/). The separate [LinkML suite](#test-the-linkml-pipeline) exercises the installed SSOT CLI and optionally checks a read-only metadata checkout. Run each suite in its intended environment.
 
 Run the legacy tests (in the default legacy environment):
 ```bash
@@ -580,9 +585,12 @@ uv run pytest tests/test_cli_inheritance_inspector.py -v
   
   metadata-automation shaclplay -i tests/test_input/multi_metadata.xlsx -o tests/test_expected/multi/
   
-  metadata-automation shacl-from-shaclplay -i tests/test_expected/default/ -o tests/test_expected/default/
+  # The converter now writes PiecesShape/, FairDataPointShape/ and ValidationShape/.
+  # Generate into scratch directories, then compare the relevant pieces with the stored fixtures.
+  BUILD=$(mktemp -d)
+  metadata-automation shacl-from-shaclplay -i tests/test_expected/default/ -o "$BUILD/default" -e tests/test_input/test_metadata.xlsx
   
-  metadata-automation shacl-from-shaclplay -i tests/test_expected/multi/ -o tests/test_expected/multi/
+  metadata-automation shacl-from-shaclplay -i tests/test_expected/multi/ -o "$BUILD/multi" -e tests/test_input/multi_metadata.xlsx
   
   metadata-automation sempyro -i tests/test_input/test_metadata.xlsx --namespace hri --linkml-output-path tests/test_expected/linkml/ --sempyro-output-path tests/test_expected/sempyro_classes/ --imports-path tests/test_input/imports.yaml
   
